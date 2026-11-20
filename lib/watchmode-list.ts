@@ -28,6 +28,69 @@ export async function fetchWatchmodePages(opts: {
   maxPages: number;
   startPage?: number;
 }): Promise<{ titles: CatalogTitle[]; ok: boolean; error?: string; pages: number; lastPage: number; exhausted: boolean }> {
-  return { titles: [], ok: true, pages: 0, lastPage: 0, exhausted: true };
+  const apiKey = process.env.WATCHMODE_API_KEY || '';
+  if (!apiKey) {
+    return { titles: [], ok: false, error: 'WATCHMODE_API_KEY missing', pages: 0, lastPage: 0, exhausted: false };
+  }
+
+  const startPage = Math.max(1, opts.startPage || 1);
+  const endPage = startPage + Math.max(1, opts.maxPages) - 1;
+  const seen = new Set<number>();
+  const titles: CatalogTitle[] = [];
+  let pages = 0;
+  let lastPage = startPage - 1;
+  let exhausted = false;
+
+  for (let page = startPage; page <= endPage; page++) {
+    const url =
+      `https://api.watchmode.com/v1/list-titles/?apiKey=${apiKey}` +
+      `&source_types=${opts.sourceType}&regions=${opts.region}` +
+      `&types=movie,tv_series&sort_by=popularity_desc&page=${page}&limit=250`;
+    let res: Response;
+    try {
+      res = await fetch(url, { cache: 'no-store' });
+    } catch (err) {
+      return {
+        titles,
+        ok: false,
+        error: err instanceof Error ? err.message : 'Watchmode network error',
+        pages,
+        lastPage,
+        exhausted,
+      };
+    }
+    if (!res.ok) {
+      return {
+        titles,
+        ok: false,
+        error: `Watchmode ${res.status}`,
+        pages,
+        lastPage,
+        exhausted,
+      };
+    }
+    const data = await res.json();
+    const batch = Array.isArray(data.titles) ? data.titles : [];
+    pages += 1;
+    lastPage = page;
+    if (!batch.length) {
+      exhausted = true;
+      break;
+    }
+    for (const t of batch) {
+      const row = processTitle(t as Record<string, unknown>);
+      if (row.id && !seen.has(row.id)) {
+        seen.add(row.id);
+        titles.push(row);
+      }
+    }
+    const totalPages = Number(data.total_pages || 0);
+    if (totalPages && page >= totalPages) {
+      exhausted = true;
+      break;
+    }
+  }
+
+  return { titles, ok: true, pages, lastPage, exhausted };
 }
 
