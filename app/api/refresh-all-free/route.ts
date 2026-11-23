@@ -4,15 +4,11 @@ import { isAdminRequest } from '@/lib/admin-auth';
 import {
   CACHE_TTL_SECONDS,
   CATALOG_TARGET,
-  EXPAND_PAGES,
-  FULL_FREE_PAGES,
   catalogKey,
   isAllowedRegion,
-  previousCatalogKey,
 } from '@/lib/regions';
 import { listedKey, previousListedKey } from '@/lib/account';
 import { fetchWatchmodePages, type CatalogTitle } from '@/lib/watchmode-list';
-import { expandCatalog } from '@/lib/ensure-catalog';
 import { writeCatalogPages } from '@/lib/catalog-pages';
 
 export const dynamic = 'force-dynamic';
@@ -83,24 +79,8 @@ export async function GET(request: Request) {
   }
   const region = regionRaw;
 
-  if (mode === 'expand') {
-    const freeExp = await expandCatalog(false, region, EXPAND_PAGES);
-    const premiumExp = await expandCatalog(true, region, 2);
-    return NextResponse.json({
-      success: true,
-      mode,
-      region,
-      freeTitles: freeExp.stored,
-      premiumTitles: premiumExp.stored,
-      added: { free: freeExp.added, premium: premiumExp.added },
-      exhausted: freeExp.exhausted || false,
-      target: CATALOG_TARGET,
-      message: `Expanded ${region} toward ${CATALOG_TARGET} (free now ${freeExp.stored})`,
-    });
-  }
-
-  const maxPages = mode === 'daily' ? 2 : FULL_FREE_PAGES;
-  const premiumPages = mode === 'daily' ? 2 : 8;
+  const maxPages = 2;
+  const premiumPages = 2;
 
   const free = await fetchWatchmodePages({ region, sourceType: 'free', maxPages, startPage: 1 });
   const premium = await fetchWatchmodePages({
@@ -121,17 +101,9 @@ export async function GET(request: Request) {
   const freeKey = catalogKey(false, region);
   const premiumKey = catalogKey(true, region);
 
-  let freeWrite;
-  let premiumWrite;
-  if (mode === 'full') {
-    freeWrite = await writeIfFresh(freeKey, free.titles, previousCatalogKey(region));
-    premiumWrite = await writeIfFresh(premiumKey, premium.titles);
-    await kv.set('lastFullRefresh', Date.now());
-  } else {
-    freeWrite = await writeIfFresh(freeKey, free.titles);
-    premiumWrite = await writeIfFresh(premiumKey, premium.titles);
-    await kv.set('lastDailyRefresh', Date.now());
-  }
+  const freeWrite = await writeIfFresh(freeKey, free.titles);
+  const premiumWrite = await writeIfFresh(premiumKey, premium.titles);
+  await kv.set('lastDailyRefresh', Date.now());
 
   return NextResponse.json({
     success: free.ok || freeWrite.stored > 0,
@@ -152,8 +124,6 @@ export async function GET(request: Request) {
       free: freeWrite.skipped || null,
       premium: premiumWrite.skipped || null,
     },
-    message: mode === 'full'
-      ? `Replaced ${region} catalogs up to ${CATALOG_TARGET}`
-      : `Smart daily merge for ${region}`,
+    message: `Smart daily merge for ${region}`,
   });
 }
