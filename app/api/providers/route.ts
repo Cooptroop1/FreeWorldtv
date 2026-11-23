@@ -16,7 +16,10 @@ export async function GET() {
       return NextResponse.json(cached);
     }
 
-    return NextResponse.json([]);
+    const result = await client.sources.list();
+    const providers = Array.isArray(result.data) ? result.data : [];
+    await kv.set(cacheKey, providers, { ex: 86400 * 30 });
+    return NextResponse.json(providers);
   } catch (err) {
     console.error('Providers route error:', err);
     return NextResponse.json([]);

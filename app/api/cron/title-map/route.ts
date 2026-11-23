@@ -10,5 +10,6 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  return NextResponse.json({ success: true, paused: true, message: 'Title map download is paused.' });
+  const result = await ingestTitleIdMap();
+  return NextResponse.json(result, { status: result.success ? 200 : 500 });
 }
