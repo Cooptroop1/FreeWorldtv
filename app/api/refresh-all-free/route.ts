@@ -10,7 +10,7 @@ import {
 } from '@/lib/regions';
 import { listedKey, previousListedKey } from '@/lib/account';
 import { fetchWatchmodePages, type CatalogTitle } from '@/lib/watchmode-list';
-import { catalogPageMetaKey, writeCatalogPages, type CatalogPageMeta } from '@/lib/catalog-pages';
+import { catalogPageKey, catalogPageMetaKey, writeCatalogPages, type CatalogPageMeta } from '@/lib/catalog-pages';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -60,26 +60,57 @@ async function writeIfFresh(
   return { wrote: true, stored: merged.length };
 }
 
+async function extendSavedList(region: string, pages: number) {
+  const keys = [catalogKey(false, region), catalogPageMetaKey(false, region)];
+  const pageCount = Math.max(1, Math.min(pages, 400));
+  for (let p = 1; p <= pageCount; p++) keys.push(catalogPageKey(false, region, p));
+  for (let i = 0; i < keys.length; i += 25) {
+    await Promise.all(keys.slice(i, i + 25).map((key) => kv.expire(key, CACHE_TTL_SECONDS).catch(() => 0)));
+  }
+}
+
 async function refillNextCountry() {
   const lockKey = 'refill_lock';
-  const gotLock = await kv.set(lockKey, Date.now(), { nx: true, ex: 60 * 60 });
+  const gotLock = await kv.set(lockKey, Date.now(), { nx: true, ex: 60 * 20 });
   if (!gotLock) {
     return { success: true, needed: false, skipped: 'locked' };
   }
 
-  const rows: { region: string; count: number; cursor: number; needs: boolean }[] = [];
+  const rows: { region: string; count: number; cursor: number; needs: boolean; kept?: boolean }[] = [];
   for (const region of ALLOWED_REGIONS) {
     let count = 0;
+    let pages = 0;
+    let page1 = false;
     try {
       const meta = await kv.get<CatalogPageMeta>(catalogPageMetaKey(false, region));
       count = Number(meta?.count) || 0;
+      pages = Number(meta?.pages) || 0;
+      if (count >= 1000 && pages > 0) {
+        const first = await kv.get(catalogPageKey(false, region, 1));
+        page1 = Array.isArray(first) && first.length > 0;
+      }
     } catch {
       count = 0;
     }
+    if (page1 && count >= 1000) {
+      const cursorKey = `refill_page:free:${region}`;
+      const cursor = Number(await kv.get(cursorKey)) || 0;
+      const halfDone = count < 12000 && cursor > 0 && cursor < 50;
+      if (!halfDone) {
+        try {
+          await extendSavedList(region, pages);
+          rows.push({ region, count, cursor, needs: false, kept: true });
+        } catch {
+          rows.push({ region, count, cursor, needs: false, kept: false });
+        }
+        continue;
+      }
+      rows.push({ region, count, cursor, needs: true });
+      continue;
+    }
     const cursorKey = `refill_page:free:${region}`;
-    const cursor = count < 1000 ? 0 : Number(await kv.get(cursorKey)) || 0;
-    const needs = count < 1000 || (count < 12000 && cursor > 0 && cursor < 50);
-    rows.push({ region, count, cursor, needs });
+    const cursor = 0;
+    rows.push({ region, count, cursor, needs: true });
   }
 
   const next = rows
