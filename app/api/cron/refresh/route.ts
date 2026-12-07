@@ -11,6 +11,24 @@ export async function GET(request: Request) {
 
   const origin = new URL(request.url).origin;
   const token = adminToken();
+  const headers = { Authorization: `Bearer ${token}` };
+
+  let refill: unknown = null;
+  try {
+    const res = await fetch(`${origin}/api/refresh-all-free?mode=refill`, {
+      cache: 'no-store',
+      headers,
+    });
+    refill = await res.json();
+  } catch (err) {
+    refill = { ok: false, error: String(err) };
+  }
+
+  const filled = Boolean(refill && typeof refill === 'object' && (refill as { needed?: boolean }).needed);
+  if (filled) {
+    return NextResponse.json({ success: true, refill, daily: 'skipped while a country is refilling' });
+  }
+
   const jobs = [
     { region: 'GB', mode: 'daily' },
     { region: 'US', mode: 'daily' },

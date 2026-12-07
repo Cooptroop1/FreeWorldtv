@@ -4,12 +4,13 @@ import { isAdminRequest } from '@/lib/admin-auth';
 import {
   CACHE_TTL_SECONDS,
   CATALOG_TARGET,
+  ALLOWED_REGIONS,
   catalogKey,
   isAllowedRegion,
 } from '@/lib/regions';
 import { listedKey, previousListedKey } from '@/lib/account';
 import { fetchWatchmodePages, type CatalogTitle } from '@/lib/watchmode-list';
-import { writeCatalogPages } from '@/lib/catalog-pages';
+import { catalogPageMetaKey, writeCatalogPages, type CatalogPageMeta } from '@/lib/catalog-pages';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -59,6 +60,69 @@ async function writeIfFresh(
   return { wrote: true, stored: merged.length };
 }
 
+async function refillNextCountry() {
+  const lockKey = 'refill_lock';
+  const gotLock = await kv.set(lockKey, Date.now(), { nx: true, ex: 60 * 60 });
+  if (!gotLock) {
+    return { success: true, needed: false, skipped: 'locked' };
+  }
+
+  const rows: { region: string; count: number; cursor: number; needs: boolean }[] = [];
+  for (const region of ALLOWED_REGIONS) {
+    let count = 0;
+    try {
+      const meta = await kv.get<CatalogPageMeta>(catalogPageMetaKey(false, region));
+      count = Number(meta?.count) || 0;
+    } catch {
+      count = 0;
+    }
+    const cursorKey = `refill_page:free:${region}`;
+    const cursor = count < 1000 ? 0 : Number(await kv.get(cursorKey)) || 0;
+    const needs = count < 1000 || (count < 12000 && cursor > 0 && cursor < 50);
+    rows.push({ region, count, cursor, needs });
+  }
+
+  const next = rows
+    .filter((row) => row.needs)
+    .sort((a, b) => a.count - b.count)[0];
+  if (!next) {
+    return { success: true, needed: false, rows };
+  }
+
+  const start = next.cursor + 1;
+  const result = await fetchWatchmodePages({
+    region: next.region,
+    sourceType: 'free',
+    maxPages: 25,
+    startPage: start,
+  });
+  if (!result.titles.length) {
+    return { success: false, needed: true, region: next.region, error: result.error || 'Watchmode returned 0', rows };
+  }
+
+  const key = catalogKey(false, next.region);
+  const current = start === 1 ? [] : (((await kv.get(key)) || []) as CatalogTitle[]);
+  const existing = Array.isArray(current) ? current.filter((t) => t && t.id) : [];
+  const seen = new Set(existing.map((t) => t.id));
+  const extra = result.titles.filter((t) => !seen.has(t.id));
+  const merged = (start === 1 ? result.titles : [...existing, ...extra]).slice(0, CATALOG_TARGET);
+
+  await kv.set(key, merged, { ex: CACHE_TTL_SECONDS });
+  await writeCatalogPages(false, next.region, merged);
+  await kv.set(`refill_page:free:${next.region}`, result.lastPage, { ex: CACHE_TTL_SECONDS });
+
+  return {
+    success: true,
+    needed: true,
+    region: next.region,
+    added: result.titles.length,
+    stored: merged.length,
+    lastPage: result.lastPage,
+    first: merged[0]?.title || '',
+    rows,
+  };
+}
+
 export async function GET(request: Request) {
   if (!isAdminRequest(request)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -66,6 +130,9 @@ export async function GET(request: Request) {
 
   const { searchParams } = new URL(request.url);
   const mode = searchParams.get('mode') || 'daily';
+  if (mode === 'refill') {
+    return NextResponse.json(await refillNextCountry());
+  }
   if (mode !== 'daily') {
     return NextResponse.json({
       success: true,
